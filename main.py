@@ -16,22 +16,25 @@ guard bit, so adding it before subtracting compares every lane at once.
 """
 import os
 
-_MASKS = [(1, 16384, 32767)]
+_ONES = [1]
+_GUARDS = [16384]
+_LOWMASKS = [32767]
 
 
 def _ensure_masks(m):
     """Lane constants up to 2**m lanes of 15 bits each, built once.
 
-    Each entry: ones (1 at every lane base), guard (bit 14 of every
-    lane, also the comparison bias), lowmask (every lane bit).
+    _ONES[k]: 1 at every lane base.  _GUARDS[k]: bit 14 of every lane
+    (also the comparison bias).  _LOWMASKS[k]: every lane bit.
     """
-    masks = _MASKS
-    while len(masks) <= m:
-        k = len(masks)
-        ones = masks[k - 1][0]
+    ones_list = _ONES
+    while len(ones_list) <= m:
+        k = len(ones_list)
+        ones = ones_list[k - 1]
         ones |= ones << (15 << (k - 1))
-        masks.append((ones, ones << 14, (1 << (15 << k)) - 1))
-    return masks
+        ones_list.append(ones)
+        _GUARDS.append(ones << 14)
+        _LOWMASKS.append((1 << (15 << k)) - 1)
 
 
 def _core_max(core, mat, deg, complete=False):
@@ -52,7 +55,8 @@ def _core_max(core, mat, deg, complete=False):
     forms = [0] * m
     exp = [0] * m
     packed = 0
-    masks = _ensure_masks(m)
+    _ensure_masks(m)
+    ones_list = _ONES
     bases = [v << 4 for v in enum]
     for k, v in enumerate(enum):
         s = forms[k]
@@ -65,7 +69,7 @@ def _core_max(core, mat, deg, complete=False):
         d = mat[base | fixed]
         for u in enum[:k]:
             d += mat[base | u]
-        ones = masks[k][0]
+        ones = ones_list[k]
         shift = 15 << k
         packed = (packed + s) | ((packed + d * ones - s) << shift)
         if complete:
@@ -88,10 +92,12 @@ def _core_max(core, mat, deg, complete=False):
     # SWAR max-fold: compare the two halves lane by lane, keep winners.
     x = packed
     e = m
+    guards = _GUARDS
+    lowmasks = _LOWMASKS
     while e > 0:
         e -= 1
-        guard = masks[e][1]
-        low = x & masks[e][2]
+        guard = guards[e]
+        low = x & lowmasks[e]
         high = x >> (15 << e)
         diff = low + guard - high
         mm = diff & guard
