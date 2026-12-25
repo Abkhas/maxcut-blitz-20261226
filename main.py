@@ -34,7 +34,7 @@ def _ensure_masks(m):
     return masks
 
 
-def _core_max(core, mat, deg):
+def _core_max(core, mat, deg, complete=False):
     """Exact max cut of one non-bipartite core.
 
     core: list of vertex ids.  mat: flat 16-stride weight matrix.
@@ -56,10 +56,11 @@ def _core_max(core, mat, deg):
     bases = [v << 4 for v in enum]
     for k, v in enumerate(enum):
         s = forms[k]
-        e = exp[k]
-        while e < k:
-            s |= s << (15 << e)
-            e += 1
+        if not complete:
+            e = exp[k]
+            while e < k:
+                s |= s << (15 << e)
+                e += 1
         base = bases[k]
         d = mat[base | fixed]
         for u in enum[:k]:
@@ -67,16 +68,23 @@ def _core_max(core, mat, deg):
         ones = masks[k][0]
         shift = 15 << k
         packed = (packed + s) | ((packed + d * ones - s) << shift)
-        for f in range(k + 1, m):
-            w = mat[bases[f] | v]
-            if w:
+        if complete:
+            # Every future form gains a term at every step, so each is
+            # always expanded to the current lane count.
+            for f in range(k + 1, m):
                 lf = forms[f]
-                e = exp[f]
-                while e < k:
-                    lf |= lf << (15 << e)
-                    e += 1
-                forms[f] = lf | ((lf + w * ones) << shift)
-                exp[f] = k + 1
+                forms[f] = lf | ((lf + mat[bases[f] | v] * ones) << shift)
+        else:
+            for f in range(k + 1, m):
+                w = mat[bases[f] | v]
+                if w:
+                    lf = forms[f]
+                    e = exp[f]
+                    while e < k:
+                        lf |= lf << (15 << e)
+                        e += 1
+                    forms[f] = lf | ((lf + w * ones) << shift)
+                    exp[f] = k + 1
     # SWAR max-fold: compare the two halves lane by lane, keep winners.
     x = packed
     e = m
@@ -226,7 +234,8 @@ def solve(data):
                 mat[(v << 4) | u] = w
                 deg[u] += w
                 deg[v] += w
-            out.append(str(_core_max(list(range(n)), mat, deg)))
+            out.append(str(_core_max(list(range(n)), mat, deg,
+                                     m == n * (n - 1) // 2)))
             continue
         adj = [0] * n
         total = 0
