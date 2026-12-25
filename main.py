@@ -135,13 +135,10 @@ def _core_max(n, core, edges, deg_total):
     best = _lane_max(packed, lanes)
     thresh = (16383 - best) * ones
     flips, codes = _gray(h)
-    prev = 0
-    for s, gray in zip(flips, codes):
-        if s > 0:
-            packed += (kvals[gray] - kvals[prev]) * ones - vec2[s - 1]
-        else:
-            packed += (kvals[gray] - kvals[prev]) * ones + vec2[-s - 1]
-        prev = gray
+    deltas = [kvals[g] - kvals[p] for g, p in zip(codes, [0] + codes[:-1])]
+    signed = [vec2[s - 1] if s > 0 else -vec2[-s - 1] for s in flips]
+    for delta, sv in zip(deltas, signed):
+        packed += delta * ones - sv
         if (packed + thresh) & bit14:
             best = _lane_max(packed, lanes)
             thresh = (16383 - best) * ones
@@ -240,6 +237,10 @@ def _graph_max(n, edges, adj, deg, total):
     # Fast path: connected, minimum degree at least 2.  One layered BFS
     # proves connectivity and bipartiteness together; a same-layer edge
     # is an odd cycle.  Anything else takes the general path.
+    if len(edges) > (n - 1) * (n - 2) // 2 + 1:
+        # Too many edges for a leaf, an isolated vertex, a second
+        # component or a bipartition: straight to the core search.
+        return _core_max(n, list(range(n)), edges, deg)
     for a in adj:
         if a.bit_count() < 2:
             return _general_max(n, edges, adj)
