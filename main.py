@@ -16,25 +16,22 @@ guard bit, so adding it before subtracting compares every lane at once.
 """
 import os
 
-_MASKS = {}
+_MASKS = [(1, 16384, 32767)]
 
 
-def _masks(k):
-    """Lane constants for 2**k lanes of 15 bits each.
+def _ensure_masks(m):
+    """Lane constants up to 2**m lanes of 15 bits each, built once.
 
-    ones: 1 at every lane base.  guard: bit 14 of every lane (also the
-    comparison bias).  lowmask: every bit of the 2**k lanes.
+    Each entry: ones (1 at every lane base), guard (bit 14 of every
+    lane, also the comparison bias), lowmask (every lane bit).
     """
-    got = _MASKS.get(k)
-    if got is None:
-        if k == 0:
-            got = (1, 16384, 32767)
-        else:
-            ones = _masks(k - 1)[0]
-            ones |= ones << (15 << (k - 1))
-            got = (ones, ones << 14, (1 << (15 << k)) - 1)
-        _MASKS[k] = got
-    return got
+    masks = _MASKS
+    while len(masks) <= m:
+        k = len(masks)
+        ones = masks[k - 1][0]
+        ones |= ones << (15 << (k - 1))
+        masks.append((ones, ones << 14, (1 << (15 << k)) - 1))
+    return masks
 
 
 def _core_max(core, mat, deg):
@@ -55,21 +52,23 @@ def _core_max(core, mat, deg):
     forms = [0] * m
     exp = [0] * m
     packed = 0
+    masks = _ensure_masks(m)
+    bases = [v << 4 for v in enum]
     for k, v in enumerate(enum):
         s = forms[k]
         e = exp[k]
         while e < k:
             s |= s << (15 << e)
             e += 1
-        base = v << 4
+        base = bases[k]
         d = mat[base | fixed]
         for u in enum[:k]:
             d += mat[base | u]
-        ones = _masks(k)[0]
+        ones = masks[k][0]
         shift = 15 << k
         packed = (packed + s) | ((packed + d * ones - s) << shift)
         for f in range(k + 1, m):
-            w = mat[(enum[f] << 4) | v]
+            w = mat[bases[f] | v]
             if w:
                 lf = forms[f]
                 e = exp[f]
@@ -83,8 +82,8 @@ def _core_max(core, mat, deg):
     e = m
     while e > 0:
         e -= 1
-        ones, guard, lowmask = _masks(e)
-        low = x & lowmask
+        guard = masks[e][1]
+        low = x & masks[e][2]
         high = x >> (15 << e)
         diff = low + guard - high
         mm = diff & guard
@@ -181,9 +180,8 @@ def _graph_max(n, m, mat, adj, deg, total):
     # or a bipartition: straight to the core search.
     if m > (n - 1) * (n - 2) // 2 + 1:
         return _core_max(list(range(n)), mat, deg)
-    for a in adj:
-        if a.bit_count() < 2:
-            return _general_max(n, mat, adj, deg)
+    if min(map(int.bit_count, adj)) < 2:
+        return _general_max(n, mat, adj, deg)
     # One layered BFS proves connectivity and bipartiteness together;
     # a same-layer edge is an odd cycle.
     seen = 1
