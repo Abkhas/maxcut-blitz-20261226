@@ -10,15 +10,22 @@ low half of the lanes (k on side 0) gains S_k, the weight from k to the
 side-1 vertices already placed, and the high half gains D_k - S_k, where
 D_k is k's weight to placed vertices plus the fixed vertex.  The linear
 forms S_f for future vertices f are maintained alongside, each doubling
-step appending the new vertex's contribution to the high half.  A SWAR
-max-fold then reduces all lanes to the exact maximum: lane bit 14 is a
-guard bit, so adding it before subtracting compares every lane at once.
+step appending the new vertex's contribution to the high half.  For a
+large core only the first vertices are packed; the last five are walked
+in Gray-code order over the packed lanes, each flip adding a precomputed
+lane vector.  A SWAR max-fold reduces lanes to the exact maximum: lane
+bit 14 is a guard bit, so adding it before subtracting compares every
+lane at once, and the same guard bit tests whether a walked assignment
+can beat the incumbent before its lane maximum is extracted.
 """
 import os
 
 _ONES = [1]
 _GUARDS = [16384]
 _LOWMASKS = [32767]
+# Gray-code flip order for five walked vertices.
+_GRAY5 = (0, 1, 0, 2, 0, 1, 0, 3, 0, 1, 0, 2, 0, 1, 0, 4,
+          0, 1, 0, 2, 0, 1, 0, 3, 0, 1, 0, 2, 0, 1, 0)
 
 
 def _ensure_masks(m):
@@ -35,6 +42,22 @@ def _ensure_masks(m):
         ones_list.append(ones)
         _GUARDS.append(ones << 14)
         _LOWMASKS.append((1 << (15 << k)) - 1)
+
+
+def _fold_max(x, e):
+    """Exact maximum lane of x, which holds 2**e lanes of 15 bits."""
+    guards = _GUARDS
+    lowmasks = _LOWMASKS
+    while e > 0:
+        e -= 1
+        guard = guards[e]
+        low = x & lowmasks[e]
+        high = x >> (15 << e)
+        diff = low + guard - high
+        mm = diff & guard
+        mask = mm - (mm >> 14)
+        x = high ^ ((low ^ high) & mask)
+    return x
 
 
 def _core_max(core, mat, deg, complete=False):
@@ -55,10 +78,13 @@ def _core_max(core, mat, deg, complete=False):
     forms = [0] * m
     exp = [0] * m
     packed = 0
-    _ensure_masks(m)
+    # Pack all but the last five enumerated vertices; walk those five.
+    p = m - 5 if m > 8 else m
+    _ensure_masks(p)
     ones_list = _ONES
     bases = [v << 4 for v in enum]
-    for k, v in enumerate(enum):
+    for k in range(p):
+        v = enum[k]
         s = forms[k]
         if not complete:
             e = exp[k]
@@ -89,21 +115,55 @@ def _core_max(core, mat, deg, complete=False):
                         e += 1
                     forms[f] = lf | ((lf + w * ones) << shift)
                     exp[f] = k + 1
-    # SWAR max-fold: compare the two halves lane by lane, keep winners.
+    if p == m:
+        return _fold_max(packed, m)
+    # Walk the last five vertices over the packed lanes.  With every
+    # walked vertex on side 0 the lane value is packed + sum S_w; moving
+    # walked vertex w to side 1 adds D_w - 2*S_w per lane, where D_w is
+    # w's weight to the packed vertices plus the fixed vertex, plus the
+    # change in cut weight inside the walked set itself.
+    ones = ones_list[p]
+    guard = _GUARDS[p]
+    walk = enum[p:]
     x = packed
-    e = m
-    guards = _GUARDS
-    lowmasks = _LOWMASKS
-    while e > 0:
-        e -= 1
-        guard = guards[e]
-        low = x & lowmasks[e]
-        high = x >> (15 << e)
-        diff = low + guard - high
-        mm = diff & guard
-        mask = mm - (mm >> 14)
-        x = high ^ ((low ^ high) & mask)
-    return x
+    vec = []
+    for wi, v in enumerate(walk):
+        f = p + wi
+        s = forms[f]
+        if not complete:
+            e = exp[f]
+            while e < p:
+                s |= s << (15 << e)
+                e += 1
+        x += s
+        base = bases[f]
+        d = mat[base | fixed]
+        for u in enum[:p]:
+            d += mat[base | u]
+        vec.append(d * ones - 2 * s)
+    ww = [[mat[(walk[i] << 4) | walk[j]] for j in range(5)]
+          for i in range(5)]
+    degw = [sum(row) for row in ww]
+    side = [0] * 5
+    to_side1 = [0] * 5
+    best = _fold_max(x, p)
+    thresh = (16383 - best) * ones
+    for q in _GRAY5:
+        delta = vec[q] + (degw[q] - 2 * to_side1[q]) * ones
+        if side[q]:
+            x -= delta
+            side[q] = 0
+            for r in range(5):
+                to_side1[r] -= ww[r][q]
+        else:
+            x += delta
+            side[q] = 1
+            for r in range(5):
+                to_side1[r] += ww[r][q]
+        if (x + thresh) & guard:
+            best = _fold_max(x, p)
+            thresh = (16383 - best) * ones
+    return best
 
 
 def _general_max(n, mat, adj, deg):
