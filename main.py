@@ -217,8 +217,18 @@ def solve(data):
         seg = nums[i:i + 3 * m]
         i += 3 * m
         mat = bytearray(256)
-        adj = [0] * n
         deg = [0] * n
+        if m > (n - 1) * (n - 2) // 2 + 1:
+            # Too dense for a leaf, isolated vertex, second component or
+            # bipartition: matrix and degrees are all the core needs.
+            for u, v, w in zip(seg[0::3], seg[1::3], seg[2::3]):
+                mat[(u << 4) | v] = w
+                mat[(v << 4) | u] = w
+                deg[u] += w
+                deg[v] += w
+            out.append(str(_core_max(list(range(n)), mat, deg)))
+            continue
+        adj = [0] * n
         total = 0
         for u, v, w in zip(seg[0::3], seg[1::3], seg[2::3]):
             mat[(u << 4) | v] = w
