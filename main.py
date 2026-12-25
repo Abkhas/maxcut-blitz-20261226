@@ -292,9 +292,10 @@ def solve(data):
         i += 3 * m
         mat = bytearray(256)
         deg = [0] * n
-        if m > (n - 1) * (n - 2) // 2 + 1:
-            # Too dense for a leaf, isolated vertex, second component or
-            # bipartition: matrix and degrees are all the core needs.
+        if n <= 12 or m > (n - 1) * (n - 2) // 2 + 1:
+            # Small, or too dense for a leaf, isolated vertex, second
+            # component or bipartition: matrix and degrees are all the
+            # core needs, and direct search beats dispatch overhead.
             for u, v, w in zip(seg[0::3], seg[1::3], seg[2::3]):
                 mat[(u << 4) | v] = w
                 mat[(v << 4) | u] = w
